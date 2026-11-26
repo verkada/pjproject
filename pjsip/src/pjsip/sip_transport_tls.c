@@ -23,6 +23,7 @@
 #include <pj/addr_resolv.h>
 #include <pj/ssl_sock.h>
 #include <pj/assert.h>
+#include <pj/ctype.h>
 #include <pj/hash.h>
 #include <pj/lock.h>
 #include <pj/log.h>
@@ -31,6 +32,12 @@
 #include <pj/string.h>
 
 #if defined(PJSIP_HAS_TLS_TRANSPORT) && PJSIP_HAS_TLS_TRANSPORT!=0
+
+#if PJSIP_TLS_HAS_VLNX_STATSD
+#  include <dogstatsc.h>
+#  include <fcntl.h>
+#  include <netinet/in.h>
+#endif
 
 #define THIS_FILE       "sip_transport_tls.c"
 
@@ -116,6 +123,118 @@ struct tls_transport
     /* Verify callback. */
     pj_bool_t(*on_verify_cb)(const pjsip_tls_on_verify_param *param);
 };
+
+
+#if PJSIP_TLS_HAS_VLNX_STATSD
+
+#define TLS_STATSD_PORT         8125
+#define TLS_STATSD_NAMESPACE    "pjsip"
+
+static vlnx_dsc_client_t *tls_statsd;
+
+static void tls_statsd_init(void)
+{
+    int flags;
+
+    if (tls_statsd)
+        return;
+
+    tls_statsd = vlnx_dsc_init(INADDR_LOOPBACK, TLS_STATSD_PORT,
+                               TLS_STATSD_NAMESPACE);
+    if (!tls_statsd)
+        return;
+
+    flags = fcntl(tls_statsd->fd, F_GETFL, 0);
+    if (flags >= 0)
+        fcntl(tls_statsd->fd, F_SETFL, flags | O_NONBLOCK);
+}
+
+static void tls_statsd_get_trigger(struct tls_transport *tls,
+                                   char *buf, unsigned size)
+{
+    pjsip_tx_data *tdata;
+    const pj_str_t *method;
+    unsigned i;
+
+    pj_ansi_strxcpy(buf, "none", size);
+
+    if (pj_list_empty(&tls->delayed_list))
+        return;
+
+    tdata = tls->delayed_list.next->tdata_op_key->tdata;
+    if (!tdata || !tdata->msg)
+        return;
+
+    if (tdata->msg->type != PJSIP_REQUEST_MSG) {
+        pj_ansi_strxcpy(buf, "response", size);
+        return;
+    }
+
+    method = &tdata->msg->line.req.method.name;
+    for (i = 0; i < (unsigned)method->slen && i + 1 < size; ++i) {
+        char c = method->ptr[i];
+        buf[i] = pj_isalnum(c) ? (char)pj_tolower(c) : '_';
+    }
+    buf[i] = '\0';
+}
+
+static const char *tls_statsd_bucket(unsigned msec)
+{
+    if (msec < 250)  return "lt250";
+    if (msec < 500)  return "lt500";
+    if (msec < 1000) return "lt1000";
+    if (msec < 2000) return "lt2000";
+    if (msec < 4000) return "lt4000";
+    return "ge4000";
+}
+
+static void tls_statsd_report_connect(struct tls_transport *tls,
+                                      pj_status_t status)
+{
+    pj_ssl_sock_info info;
+    const pj_ssl_sock_connect_stat *st;
+    const char *result = (status == PJ_SUCCESS) ? "ok" : "fail";
+    char trigger[16];
+
+    if (!tls_statsd || !tls->ssock)
+        return;
+    if (pj_ssl_sock_get_info(tls->ssock, &info) != PJ_SUCCESS)
+        return;
+
+    st = &info.connect_stat;
+    tls_statsd_get_trigger(tls, trigger, sizeof(trigger));
+
+    vlnx_dsc_count(tls_statsd, "tls.connect.count", 1, 1.0,
+                   "trigger", trigger, "result", result,
+                   "bucket", tls_statsd_bucket(st->total_msec),
+                   (char*)NULL);
+    vlnx_dsc_timing(tls_statsd, "tls.connect.total_ms", st->total_msec, 1.0,
+                    "trigger", trigger, "result", result, (char*)NULL);
+    vlnx_dsc_timing(tls_statsd, "tls.connect.tcp_ms",
+                    st->tcp_connect_msec, 1.0,
+                    "trigger", trigger, "result", result, (char*)NULL);
+    vlnx_dsc_count(tls_statsd, "tls.connect.tcp_retrans",
+                   st->tcp_total_retrans, 1.0,
+                   "trigger", trigger, "result", result, (char*)NULL);
+
+    if (status != PJ_SUCCESS)
+        return;
+
+    vlnx_dsc_timing(tls_statsd, "tls.connect.ssl_create_ms",
+                    st->ssl_create_msec, 1.0,
+                    "trigger", trigger, (char*)NULL);
+    vlnx_dsc_timing(tls_statsd, "tls.connect.ssl_create_cpu_ms",
+                    st->ssl_create_cpu_msec, 1.0,
+                    "trigger", trigger, (char*)NULL);
+    vlnx_dsc_timing(tls_statsd, "tls.connect.handshake_ms",
+                    st->handshake_msec, 1.0,
+                    "trigger", trigger, (char*)NULL);
+    vlnx_dsc_timing(tls_statsd, "tls.connect.tcp_rtt_ms",
+                    st->tcp_rtt_usec / 1000.0, 1.0,
+                    "trigger", trigger, (char*)NULL);
+}
+
+#endif
 
 
 /****************************************************************************
@@ -570,6 +689,10 @@ PJ_DEF(pj_status_t) pjsip_tls_transport_start2( pjsip_endpoint *endpt,
 
     /* Sanity check */
     PJ_ASSERT_RETURN(endpt && async_cnt, PJ_EINVAL);
+
+#if PJSIP_TLS_HAS_VLNX_STATSD
+    tls_statsd_init();
+#endif
 
     is_ipv6 = (local && local->addr.sa_family == pj_AF_INET6());    
 
@@ -1934,6 +2057,10 @@ static pj_bool_t on_connect_complete(pj_ssl_sock_t *ssock,
     {
         status = PJ_ECANCELLED;
     }
+
+#if PJSIP_TLS_HAS_VLNX_STATSD
+    tls_statsd_report_connect(tls, status);
+#endif
 
     /* Check connect() status */
     if (status != PJ_SUCCESS) {

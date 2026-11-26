@@ -919,6 +919,11 @@ PJ_INLINE(pjsip_cfg_t*) pjsip_cfg(void)
 #endif
 
 
+#ifndef PJSIP_TLS_HAS_VLNX_STATSD
+#   define PJSIP_TLS_HAS_VLNX_STATSD        0
+#endif
+
+
 /**
  * The TLS pending incoming connection backlog number to be set in accept().
  *

@@ -837,6 +837,18 @@ typedef enum pj_ssl_sock_proto
 } pj_ssl_sock_proto;
 
 
+typedef struct pj_ssl_sock_connect_stat
+{
+    unsigned tcp_connect_msec;
+    unsigned ssl_create_msec;
+    unsigned ssl_create_cpu_msec;
+    unsigned handshake_msec;
+    unsigned total_msec;
+    unsigned tcp_rtt_usec;
+    unsigned tcp_total_retrans;
+} pj_ssl_sock_connect_stat;
+
+
 /**
  * Definition of secure socket info structure.
  */
@@ -900,6 +912,8 @@ typedef struct pj_ssl_sock_info
      * OpenSSL backend (this will contain the OpenSSL "SSL" instance).
      */
     void *native_ssl;
+
+    pj_ssl_sock_connect_stat connect_stat;
 
 } pj_ssl_sock_info;
 

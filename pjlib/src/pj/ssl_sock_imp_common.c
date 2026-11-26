@@ -24,6 +24,13 @@
 #include <pj/pool.h>
 #include <pj/string.h>
 
+#if defined(__linux__)
+#  include <time.h>
+#  include <sys/socket.h>
+#  include <netinet/in.h>
+#  include <netinet/tcp.h>
+#endif
+
 #include "ssl_sock_imp_common.h"
 
 /* Workaround for ticket #985 and #1930 */
@@ -273,6 +280,45 @@ static void ssl_close_sockets(pj_ssl_sock_t *ssock)
  * - if handshake failed, reset SSL state
  * - return PJ_FALSE when SSL socket instance is destroyed by application.
  */
+static pj_uint64_t connect_stat_thread_cpu_usec(void)
+{
+#if defined(__linux__) && defined(CLOCK_THREAD_CPUTIME_ID)
+    struct timespec ts;
+
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0)
+        return (pj_uint64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+#endif
+    return 0;
+}
+
+static void connect_stat_on_complete(pj_ssl_sock_t *ssock)
+{
+    pj_timestamp now;
+
+    if (ssock->is_server || ssock->connect_start_ts.u64 == 0)
+        return;
+
+    pj_get_timestamp(&now);
+    ssock->connect_stat.total_msec =
+                    pj_elapsed_msec(&ssock->connect_start_ts, &now);
+    if (ssock->handshake_start_ts.u64) {
+        ssock->connect_stat.handshake_msec =
+                    pj_elapsed_msec(&ssock->handshake_start_ts, &now);
+    }
+
+#if defined(__linux__)
+    if (ssock->sock != PJ_INVALID_SOCKET) {
+        struct tcp_info ti;
+        socklen_t len = sizeof(ti);
+
+        if (getsockopt(ssock->sock, IPPROTO_TCP, TCP_INFO, &ti, &len) == 0) {
+            ssock->connect_stat.tcp_rtt_usec = ti.tcpi_rtt;
+            ssock->connect_stat.tcp_total_retrans = ti.tcpi_total_retrans;
+        }
+    }
+#endif
+}
+
 static pj_bool_t on_handshake_complete(pj_ssl_sock_t *ssock, 
                                        pj_status_t status)
 {
@@ -283,6 +329,8 @@ static pj_bool_t on_handshake_complete(pj_ssl_sock_t *ssock,
     }
     ssock->handshake_status = status;
     pj_lock_release(ssock->write_mutex);
+
+    connect_stat_on_complete(ssock);
 
     /* Cancel handshake timer */
     if (ssock->timer.id == TIMER_HANDSHAKE_TIMEOUT) {
@@ -1186,6 +1234,14 @@ static pj_bool_t ssock_on_connect_complete (pj_ssl_sock_t *ssock,
                                             pj_status_t status)
 {
     unsigned i;
+    pj_timestamp ts;
+    pj_uint64_t cpu_usec;
+
+    pj_get_timestamp(&ts);
+    if (ssock->connect_start_ts.u64) {
+        ssock->connect_stat.tcp_connect_msec =
+                    pj_elapsed_msec(&ssock->connect_start_ts, &ts);
+    }
 
     if (status != PJ_SUCCESS)
         goto on_return;
@@ -1197,7 +1253,13 @@ static pj_bool_t ssock_on_connect_complete (pj_ssl_sock_t *ssock,
         goto on_return;
 
     /* Create SSL context */
+    cpu_usec = connect_stat_thread_cpu_usec();
     status = ssl_create(ssock);
+    pj_get_timestamp(&ssock->handshake_start_ts);
+    ssock->connect_stat.ssl_create_msec =
+                    pj_elapsed_msec(&ts, &ssock->handshake_start_ts);
+    ssock->connect_stat.ssl_create_cpu_msec = (unsigned)
+                    ((connect_stat_thread_cpu_usec() - cpu_usec) / 1000);
     if (status != PJ_SUCCESS)
         goto on_return;
 
@@ -1622,6 +1684,8 @@ PJ_DEF(pj_status_t) pj_ssl_sock_get_info (pj_ssl_sock_t *ssock,
 
     /* Group lock */
     info->grp_lock = ssock->param.grp_lock;
+
+    info->connect_stat = ssock->connect_stat;
 
     /* Native SSL object */
 #if defined(PJ_HAS_SSL_SOCK) && PJ_HAS_SSL_SOCK != 0 && \
@@ -2197,6 +2261,7 @@ PJ_DEF(pj_status_t) pj_ssl_sock_start_connect2(
     /* Save remote address */
     pj_sockaddr_cp(&ssock->rem_addr, remaddr);
 
+    pj_get_timestamp(&ssock->connect_start_ts);
     status = pj_activesock_start_connect(ssock->asock, pool, remaddr,
                                          addr_len);
 

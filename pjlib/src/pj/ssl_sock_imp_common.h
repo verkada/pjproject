@@ -144,6 +144,10 @@ struct pj_ssl_sock_t
 
     circ_buf_t            circ_buf_output;
     pj_lock_t            *circ_buf_output_mutex;
+
+    pj_timestamp          connect_start_ts;
+    pj_timestamp          handshake_start_ts;
+    pj_ssl_sock_connect_stat connect_stat;
 };
 
 
