@@ -1127,6 +1127,171 @@ static void set_dh_use_option(BIO *bio, const pj_ssl_sock_t* ssock,
 #endif
 
 /* Initialize OpenSSL context for the ssock */
+#ifndef PJ_SSL_SOCK_OSSL_CLIENT_CTX_CACHE_SIZE
+#   define PJ_SSL_SOCK_OSSL_CLIENT_CTX_CACHE_SIZE   4
+#endif
+
+#if PJ_SSL_SOCK_OSSL_CLIENT_CTX_CACHE_SIZE > 0 && \
+    OPENSSL_VERSION_NUMBER >= 0x10100000L
+#   define HAS_CLIENT_CTX_CACHE     1
+#else
+#   define HAS_CLIENT_CTX_CACHE     0
+#endif
+
+#if HAS_CLIENT_CTX_CACHE
+
+#define CLIENT_CTX_KEY_LEN      1024
+
+struct client_ctx_entry
+{
+    SSL_CTX     *ctx;
+    char         key[CLIENT_CTX_KEY_LEN];
+    pj_off_t     ca_size;
+    pj_time_val  ca_mtime;
+};
+
+static struct client_ctx_entry
+                client_ctx_cache[PJ_SSL_SOCK_OSSL_CLIENT_CTX_CACHE_SIZE];
+static unsigned client_ctx_cache_next;
+static pj_bool_t client_ctx_cache_atexit;
+
+static void client_ctx_cache_clear(void)
+{
+    unsigned i;
+
+    pj_enter_critical_section();
+    for (i = 0; i < PJ_ARRAY_SIZE(client_ctx_cache); ++i) {
+        if (client_ctx_cache[i].ctx) {
+            SSL_CTX_free(client_ctx_cache[i].ctx);
+            client_ctx_cache[i].ctx = NULL;
+        }
+    }
+    client_ctx_cache_atexit = PJ_FALSE;
+    pj_leave_critical_section();
+}
+
+static pj_bool_t client_ctx_make_key(pj_ssl_sock_t *ssock,
+                                     char *key, unsigned size)
+{
+    pj_ssl_cert_t *cert = ssock->cert;
+    unsigned i;
+    int len;
+
+    if (ssock->is_server || ssock->param.curves_num != 0)
+        return PJ_FALSE;
+
+    if (cert && (cert->cert_file.slen || cert->privkey_file.slen ||
+                 cert->privkey_pass.slen || cert->CA_buf.slen ||
+                 cert->cert_buf.slen || cert->privkey_buf.slen))
+    {
+        return PJ_FALSE;
+    }
+
+    len = pj_ansi_snprintf(key, size, "%u|%d|", ssock->param.proto,
+                           ssock->param.enable_renegotiation);
+    for (i = 0; i < ssock->param.ciphers_num; ++i) {
+        if (len < 0 || len >= (int)size)
+            return PJ_FALSE;
+        len += pj_ansi_snprintf(key + len, size - len, "%x,",
+                                ssock->param.ciphers[i]);
+    }
+    if (len < 0 || len >= (int)size)
+        return PJ_FALSE;
+
+    len += pj_ansi_snprintf(key + len, size - len, "|%.*s|%.*s",
+                            cert ? (int)cert->CA_file.slen : 0,
+                            cert ? cert->CA_file.ptr : "",
+                            cert ? (int)cert->CA_path.slen : 0,
+                            cert ? cert->CA_path.ptr : "");
+
+    return (len > 0 && len < (int)size);
+}
+
+static void client_ctx_stat_ca(pj_ssl_sock_t *ssock, pj_file_stat *st)
+{
+    pj_bzero(st, sizeof(*st));
+    if (ssock->cert && ssock->cert->CA_file.slen)
+        pj_file_getstat(ssock->cert->CA_file.ptr, st);
+}
+
+static pj_bool_t client_ctx_cache_get(pj_ssl_sock_t *ssock, const char *key)
+{
+    ossl_sock_t *ossock = (ossl_sock_t *)ssock;
+    pj_file_stat st;
+    pj_bool_t found = PJ_FALSE;
+    unsigned i;
+
+    client_ctx_stat_ca(ssock, &st);
+
+    pj_enter_critical_section();
+    for (i = 0; i < PJ_ARRAY_SIZE(client_ctx_cache); ++i) {
+        struct client_ctx_entry *e = &client_ctx_cache[i];
+
+        if (!e->ctx || pj_ansi_strcmp(e->key, key) != 0)
+            continue;
+
+        if (e->ca_size != st.size || !PJ_TIME_VAL_EQ(e->ca_mtime, st.mtime)) {
+            SSL_CTX_free(e->ctx);
+            e->ctx = NULL;
+            break;
+        }
+
+        SSL_CTX_up_ref(e->ctx);
+        ossock->ossl_ctx = e->ctx;
+        found = PJ_TRUE;
+        break;
+    }
+    pj_leave_critical_section();
+
+    return found;
+}
+
+static void client_ctx_cache_put(pj_ssl_sock_t *ssock, const char *key,
+                                 const pj_file_stat *st)
+{
+    ossl_sock_t *ossock = (ossl_sock_t *)ssock;
+    struct client_ctx_entry *e = NULL;
+    pj_bool_t reg_atexit = PJ_FALSE;
+    unsigned i;
+
+    pj_enter_critical_section();
+    for (i = 0; i < PJ_ARRAY_SIZE(client_ctx_cache); ++i) {
+        if (client_ctx_cache[i].ctx &&
+            pj_ansi_strcmp(client_ctx_cache[i].key, key) == 0)
+        {
+            pj_leave_critical_section();
+            return;
+        }
+        if (!e && !client_ctx_cache[i].ctx)
+            e = &client_ctx_cache[i];
+    }
+
+    if (!e) {
+        e = &client_ctx_cache[client_ctx_cache_next];
+        client_ctx_cache_next = (client_ctx_cache_next + 1) %
+                                PJ_ARRAY_SIZE(client_ctx_cache);
+        SSL_CTX_free(e->ctx);
+    }
+
+    SSL_CTX_up_ref(ossock->ossl_ctx);
+    e->ctx = ossock->ossl_ctx;
+    pj_ansi_strxcpy(e->key, key, sizeof(e->key));
+    e->ca_size = st->size;
+    e->ca_mtime = st->mtime;
+
+    if (!client_ctx_cache_atexit) {
+        client_ctx_cache_atexit = PJ_TRUE;
+        reg_atexit = PJ_TRUE;
+    }
+    pj_leave_critical_section();
+
+    if (reg_atexit)
+        pj_atexit(&client_ctx_cache_clear);
+}
+
+#endif
+
+
 static pj_status_t init_ossl_ctx(pj_ssl_sock_t *ssock)
 {
     ossl_sock_t *ossock = (ossl_sock_t *)ssock;
@@ -1647,9 +1812,32 @@ static pj_status_t ssl_create(pj_ssl_sock_t *ssock)
         }
         ossock->ossl_ctx = server_ctx;
     } else {
+#if HAS_CLIENT_CTX_CACHE
+        char key[CLIENT_CTX_KEY_LEN];
+        pj_bool_t cacheable = client_ctx_make_key(ssock, key, sizeof(key));
+
+        if (cacheable && client_ctx_cache_get(ssock, key)) {
+            ssock->connect_stat.ssl_ctx_reused = PJ_TRUE;
+            pj_ssl_cert_wipe_keys(ssock->cert);
+            PJ_LOG(4,(ssock->pool->obj_name, "Reusing cached SSL context"));
+        } else {
+            pj_file_stat st;
+
+            if (cacheable)
+                client_ctx_stat_ca(ssock, &st);
+
+            status = init_ossl_ctx(ssock);
+            if (status != PJ_SUCCESS)
+                return status;
+
+            if (cacheable)
+                client_ctx_cache_put(ssock, key, &st);
+        }
+#else
         status = init_ossl_ctx(ssock);
         if (status != PJ_SUCCESS)
             return status;
+#endif
     }
 
     /* Create SSL instance */

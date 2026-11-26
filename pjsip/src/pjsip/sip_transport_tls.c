@@ -207,6 +207,7 @@ static void tls_statsd_report_connect(struct tls_transport *tls,
     vlnx_dsc_count(tls_statsd, "tls.connect.count", 1, 1.0,
                    "trigger", trigger, "result", result,
                    "bucket", tls_statsd_bucket(st->total_msec),
+                   "ctx", st->ssl_ctx_reused ? "cached" : "new",
                    (char*)NULL);
     vlnx_dsc_timing(tls_statsd, "tls.connect.total_ms", st->total_msec, 1.0,
                     "trigger", trigger, "result", result, (char*)NULL);

@@ -846,6 +846,7 @@ typedef struct pj_ssl_sock_connect_stat
     unsigned total_msec;
     unsigned tcp_rtt_usec;
     unsigned tcp_total_retrans;
+    pj_bool_t ssl_ctx_reused;
 } pj_ssl_sock_connect_stat;
 
 
