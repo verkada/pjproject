@@ -3609,6 +3609,21 @@ PJ_DECL(pj_status_t) pjsua_transport_lis_start( pjsua_transport_id id,
 #endif
 
 /**
+ * If non-zero, a registration that fails with any other final response
+ * (e.g. 403) is retried too: after \a reg_first_retry_interval, then
+ * \a reg_retry_interval, doubled on each further consecutive such failure
+ * up to #PJSUA_REG_RETRY_MAX_INTERVAL seconds.
+ *
+ * Default: 0 (disabled)
+ */
+#ifndef PJSUA_REG_RETRY_ALL_FAILURES
+#   define PJSUA_REG_RETRY_ALL_FAILURES 0
+#endif
+#ifndef PJSUA_REG_RETRY_MAX_INTERVAL
+#   define PJSUA_REG_RETRY_MAX_INTERVAL 900
+#endif
+
+/**
  * When the registration is successfull, the auto registration refresh will
  * be sent before it expires. Setting this to 0 will disable it.
  * This is useful for app that uses Push Notification and doesn't require auto
