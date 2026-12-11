@@ -2521,6 +2521,7 @@ static void regc_cb(struct pjsip_regc_cbparam *param)
         /* Update auto registration flag */
         acc->auto_rereg.active = PJ_FALSE;
         acc->auto_rereg.attempt_cnt = 0;
+        acc->auto_rereg.backoff_cnt = 0;
 
         if (param->expiration < 1) {
             destroy_regc(acc, PJ_TRUE);
@@ -2611,6 +2612,15 @@ static void regc_cb(struct pjsip_regc_cbparam *param)
          param->code == PJSIP_SC_TEMPORARILY_UNAVAILABLE ||
          PJSIP_IS_STATUS_IN_CLASS(param->code, 600))) /* Global failure */
     {
+        acc->auto_rereg.backoff_cnt = 0;
+        schedule_reregistration(acc);
+    } else if (PJSUA_REG_RETRY_ALL_FAILURES && acc->cfg.reg_retry_interval &&
+               acc->ip_change_op != PJSUA_IP_CHANGE_OP_ACC_UPDATE_CONTACT &&
+               param->code >= 300 && !param->is_unreg)
+    {
+        /* May be permanent (e.g. wrong credentials), so back off */
+        acc->auto_rereg.backoff_cnt++;
+        acc->auto_rereg.backoff = PJ_TRUE;
         schedule_reregistration(acc);
     }
 
@@ -4254,6 +4264,16 @@ static void schedule_reregistration(pjsua_acc *acc)
     delay.sec = acc->auto_rereg.attempt_cnt? acc->cfg.reg_retry_interval :
                                              acc->cfg.reg_first_retry_interval;
     delay.msec = 0;
+
+    if (acc->auto_rereg.backoff) {
+        unsigned i, cnt = acc->auto_rereg.backoff_cnt;
+
+        acc->auto_rereg.backoff = PJ_FALSE;
+        delay.sec = cnt > 1 ? acc->cfg.reg_retry_interval :
+                              acc->cfg.reg_first_retry_interval;
+        for (i = 2; i < cnt && delay.sec < PJSUA_REG_RETRY_MAX_INTERVAL; ++i)
+            delay.sec = PJ_MIN(delay.sec * 2, PJSUA_REG_RETRY_MAX_INTERVAL);
+    }
 
     /* Randomize interval by +/- reg_retry_random_interval, if configured */
     if (acc->cfg.reg_retry_random_interval) {
