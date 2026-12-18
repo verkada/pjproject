@@ -435,6 +435,9 @@ typedef struct pjsip_tls_setting
      */
     pj_bool_t(*on_verify_cb)(const pjsip_tls_on_verify_param *param);
 
+    /** Optional OpenSSL cache for outgoing connections (default: NULL). */
+    pj_ssl_client_ctx_cache *client_ctx_cache;
+
 } pjsip_tls_setting;
 
 
