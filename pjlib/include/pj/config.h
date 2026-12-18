@@ -681,6 +681,16 @@
 #endif
 
 /**
+ * Log, at level 3, every getaddrinfo() lookup that takes longer than this
+ * many milliseconds. Set to zero to disable.
+ *
+ * Default: 200
+ */
+#ifndef PJ_DNS_SLOW_QUERY_MSEC
+#  define PJ_DNS_SLOW_QUERY_MSEC    (200)
+#endif
+
+/**
  * Maximum consecutive identical error for accept() operation before
  * activesock stops calling the next ioqueue accept.
  *

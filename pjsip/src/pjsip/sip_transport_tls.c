@@ -1404,6 +1404,7 @@ static pj_status_t lis_create_transport(pjsip_tpfactory *factory,
     sip_ssl_method = listener->tls_setting.method;
     sip_ssl_proto = listener->tls_setting.proto;
     ssock_param.proto = ssl_get_proto(sip_ssl_method, sip_ssl_proto);
+    ssock_param.client_ctx_cache = listener->tls_setting.client_ctx_cache;
 
     /* Create group lock */
     status = pj_grp_lock_create(pool, NULL, &glock);

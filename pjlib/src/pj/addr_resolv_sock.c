@@ -21,6 +21,8 @@
 #include <pj/string.h>
 #include <pj/errno.h>
 #include <pj/ip_helper.h>
+#include <pj/log.h>
+#include <pj/os.h>
 #include <pj/compat/socket.h>
 
 #if defined(PJ_GETADDRINFO_USE_CFHOST) && PJ_GETADDRINFO_USE_CFHOST!=0
@@ -85,6 +87,8 @@ PJ_DEF(pj_status_t) pj_getaddrinfo(int af, const pj_str_t *nodename,
 #else
     int rc;
     struct addrinfo hint, *res, *orig_res;
+    pj_timestamp start, end;
+    pj_uint32_t msec;
 #endif
 
     PJ_ASSERT_RETURN(nodename && count && *count && ai, PJ_EINVAL);
@@ -419,7 +423,14 @@ PJ_DEF(pj_status_t) pj_getaddrinfo(int af, const pj_str_t *nodename,
      * to resolve the service name for all supported socket types */
     hint.ai_socktype = 0;
 
+    pj_get_timestamp(&start);
     rc = getaddrinfo(nodecopy, NULL, &hint, &res);
+    pj_get_timestamp(&end);
+    msec = pj_elapsed_msec(&start, &end);
+    if (PJ_DNS_SLOW_QUERY_MSEC && msec > PJ_DNS_SLOW_QUERY_MSEC) {
+        PJ_LOG(3,(THIS_FILE, "Slow DNS: getaddrinfo(%s) took %u ms (%s)",
+                  nodecopy, msec, rc == 0 ? "ok" : "failed"));
+    }
     if (rc != 0)
         return PJ_ERESOLVE;
 

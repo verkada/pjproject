@@ -1054,6 +1054,13 @@ PJ_DEF(pj_status_t) pjsua_create(void)
         return status;
     }
 
+#if PJ_HAS_SSL_SOCK && PJ_SSL_SOCK_IMP == PJ_SSL_SOCK_IMP_OPENSSL
+    status = pj_ssl_client_ctx_cache_create(pjsua_var.pool,
+                                            &pjsua_var.client_ctx_cache);
+    if (status != PJ_SUCCESS)
+        PJ_PERROR(2,(THIS_FILE, status, "TLS client context cache disabled"));
+#endif
+
     pjsua_set_state(PJSUA_STATE_CREATED);
     pj_log_pop_indent();
     return PJ_SUCCESS;
@@ -2180,6 +2187,13 @@ PJ_DEF(pj_status_t) pjsua_destroy2(unsigned flags)
     }
 #endif
 
+#if PJ_HAS_SSL_SOCK && PJ_SSL_SOCK_IMP == PJ_SSL_SOCK_IMP_OPENSSL
+    if (pjsua_var.client_ctx_cache) {
+        pj_ssl_client_ctx_cache_destroy(pjsua_var.client_ctx_cache);
+        pjsua_var.client_ctx_cache = NULL;
+    }
+#endif
+
     /* Destroy mutex */
     if (pjsua_var.mutex) {
         pj_mutex_destroy(pjsua_var.mutex);
@@ -2751,8 +2765,12 @@ PJ_DEF(pj_status_t) pjsua_transport_create( pjsip_transport_type_e type,
         if (cfg == NULL) {
             pjsua_transport_config_default(&config);
             config.port = 5061;
-            cfg = &config;
+        } else {
+            config = *cfg;
         }
+        if (!config.tls_setting.client_ctx_cache)
+            config.tls_setting.client_ctx_cache = pjsua_var.client_ctx_cache;
+        cfg = &config;
 
         /* Init local address */
         af = (type==PJSIP_TRANSPORT_TLS) ? pj_AF_INET() : pj_AF_INET6();
