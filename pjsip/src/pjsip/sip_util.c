@@ -1354,6 +1354,8 @@ static void promote_connected_address(pjsip_endpoint *endpt,
 {
     pjsip_server_addresses *addr = &tdata->dest_info.addr;
     pjsip_tpmgr *tpmgr = pjsip_endpt_get_tpmgr(endpt);
+    pj_bool_t keep_af = (tdata->tp_sel.type == PJSIP_TPSELECTOR_IP_VER);
+    int af0 = addr->entry[0].addr.addr.sa_family;
     unsigned i;
 
     for (i = 0; i < addr->count; ++i) {
@@ -1362,6 +1364,9 @@ static void promote_connected_address(pjsip_endpoint *endpt,
 
         if (addr->entry[i].priority != addr->entry[0].priority)
             break;
+
+        if (keep_af && addr->entry[i].addr.addr.sa_family != af0)
+            continue;
 
         /* Stay on the target the resolver selected (SRV weight order). */
         if (pj_stricmp(&addr->entry[i].name, &addr->entry[0].name) ||
