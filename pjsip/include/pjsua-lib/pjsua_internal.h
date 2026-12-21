@@ -546,6 +546,7 @@ struct pjsua_data
     pj_oshandle_t        log_file;  /**<Output log file handle          */
 
     /* SIP: */
+    pj_ssl_client_ctx_cache *client_ctx_cache;
     pjsip_endpoint      *endpt;     /**< Global endpoint.               */
     pjsip_module         mod;       /**< pjsua's PJSIP module.          */
     pjsua_transport_data tpdata[8]; /**< Array of transports.           */
