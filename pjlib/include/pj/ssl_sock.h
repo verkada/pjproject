@@ -50,6 +50,15 @@ PJ_BEGIN_DECL
  * This opaque structure describes the secure socket.
  */
 typedef struct pj_ssl_sock_t pj_ssl_sock_t;
+typedef struct pj_ssl_client_ctx_cache pj_ssl_client_ctx_cache;
+
+#if PJ_HAS_SSL_SOCK && PJ_SSL_SOCK_IMP == PJ_SSL_SOCK_IMP_OPENSSL
+/** Create a client context cache. Its pool must outlive all users. */
+PJ_DECL(pj_status_t) pj_ssl_client_ctx_cache_create(
+                            pj_pool_t *pool, pj_ssl_client_ctx_cache **p_cache);
+/** Destroy the cache after its users have stopped, before releasing its pool. */
+PJ_DECL(void) pj_ssl_client_ctx_cache_destroy(pj_ssl_client_ctx_cache *cache);
+#endif
 
 
 /**
@@ -1188,6 +1197,9 @@ typedef struct pj_ssl_sock_param
      * Default: PJ_TRUE
      */
     pj_bool_t enable_renegotiation;
+
+    /** Optional OpenSSL client context cache (default: NULL). */
+    pj_ssl_client_ctx_cache *client_ctx_cache;
 
 } pj_ssl_sock_param;
 
