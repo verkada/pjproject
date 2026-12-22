@@ -1445,6 +1445,18 @@ PJ_DECL(pj_status_t) pjsip_tpmgr_acquire_transport2(pjsip_tpmgr *mgr,
                                                     pjsip_transport **tp);
 
 /**
+ * Check whether a connection to the remote address that has already
+ * received data exists, using the same matching rules as
+ * #pjsip_tpmgr_acquire_transport2(). No transport is created.
+ */
+PJ_DECL(pj_bool_t) pjsip_tpmgr_has_connection(pjsip_tpmgr *mgr,
+                                              pjsip_transport_type_e type,
+                                              const pj_sockaddr_t *remote,
+                                              int addr_len,
+                                              const pjsip_tpselector *sel,
+                                              const pjsip_tx_data *tdata);
+
+/**
  * Type of callback to receive notification when message or raw data
  * has been sent.
  *

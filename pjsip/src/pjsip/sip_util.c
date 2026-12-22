@@ -1349,6 +1349,61 @@ static void resort_address(pjsip_server_addresses *addr, int af)
     }
 }
 
+static void promote_connected_address(pjsip_endpoint *endpt,
+                                      pjsip_tx_data *tdata)
+{
+    pjsip_server_addresses *addr = &tdata->dest_info.addr;
+    pjsip_tpmgr *tpmgr = pjsip_endpt_get_tpmgr(endpt);
+    pj_bool_t keep_af = (tdata->tp_sel.type == PJSIP_TPSELECTOR_IP_VER);
+    int af0 = addr->entry[0].addr.addr.sa_family;
+    unsigned i;
+
+    for (i = 0; i < addr->count; ++i) {
+        pjsip_server_address_record temp;
+        unsigned flag;
+
+        if (addr->entry[i].priority != addr->entry[0].priority)
+            break;
+
+        if (keep_af && addr->entry[i].addr.addr.sa_family != af0)
+            continue;
+
+        /* Stay on the target the resolver selected (SRV weight order). */
+        if (pj_stricmp(&addr->entry[i].name, &addr->entry[0].name) ||
+            pj_sockaddr_get_port(&addr->entry[i].addr) !=
+            pj_sockaddr_get_port(&addr->entry[0].addr))
+        {
+            continue;
+        }
+
+        flag = pjsip_transport_get_flag_from_type(addr->entry[i].type);
+        if (flag & PJSIP_TRANSPORT_DATAGRAM)
+            continue;
+
+        if (!pjsip_tpmgr_has_connection(tpmgr, addr->entry[i].type,
+                                        &addr->entry[i].addr,
+                                        addr->entry[i].addr_len,
+                                        &tdata->tp_sel, tdata))
+        {
+            continue;
+        }
+
+        if (i != 0) {
+            char addr_str[PJ_INET6_ADDRSTRLEN+10];
+
+            PJ_LOG(5,(THIS_FILE, "Preferring %s, already connected, over "
+                                 "resolved address order",
+                      pj_sockaddr_print(&addr->entry[i].addr, addr_str,
+                                        sizeof(addr_str), 3)));
+
+            pj_memcpy(&temp, &addr->entry[i], sizeof(temp));
+            pj_array_insert(addr->entry, sizeof(addr->entry[0]),
+                            i, 0, &temp);
+        }
+        return;
+    }
+}
+
 /* Resolver callback for sending stateless request. */
 static void 
 stateless_send_resolver_callback( pj_status_t status,
@@ -1357,6 +1412,7 @@ stateless_send_resolver_callback( pj_status_t status,
 {
     pjsip_send_state *stateless_data = (pjsip_send_state*) token;
     pjsip_tx_data *tdata = stateless_data->tdata;
+    pj_bool_t newly_resolved = (addr && addr != &tdata->dest_info.addr);
 
     /* Fail on server resolution. */
     if (status != PJ_SUCCESS) {
@@ -1439,6 +1495,9 @@ stateless_send_resolver_callback( pj_status_t status,
         else if (tdata->tp_sel.u.ip_ver == PJSIP_TPSELECTOR_PREFER_IPV6)
             resort_address(&tdata->dest_info.addr, pj_AF_INET6());
     }
+
+    if (newly_resolved && tdata->dest_info.cur_addr == 0)
+        promote_connected_address(stateless_data->endpt, tdata);
 
     /* Process the addresses. */
     stateless_send_transport_cb( stateless_data, tdata, -PJ_EPENDING);
