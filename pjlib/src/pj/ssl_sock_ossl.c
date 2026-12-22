@@ -1616,6 +1616,98 @@ static pj_status_t init_ossl_ctx(pj_ssl_sock_t *ssock)
 }
 
 
+/* Holds the first client context built from a CA file only. Later sockets with
+ * the same CA file, protocol and renegotiation setting share it.
+ */
+struct pj_ssl_client_ctx_cache {
+    pj_mutex_t *mutex;
+    SSL_CTX    *ctx;
+    char        ca_file[PJ_MAXPATH];
+    pj_uint32_t proto;
+    pj_bool_t   enable_renegotiation;
+};
+
+PJ_DEF(pj_status_t) pj_ssl_client_ctx_cache_create(
+                            pj_pool_t *pool, pj_ssl_client_ctx_cache **p_cache)
+{
+    pj_ssl_client_ctx_cache *cache;
+    pj_status_t status;
+
+    PJ_ASSERT_RETURN(pool && p_cache, PJ_EINVAL);
+    *p_cache = NULL;
+    cache = PJ_POOL_ZALLOC_T(pool, pj_ssl_client_ctx_cache);
+    if (!cache)
+        return PJ_ENOMEM;
+    status = pj_mutex_create_simple(pool, "tls-ctx", &cache->mutex);
+    if (status == PJ_SUCCESS)
+        *p_cache = cache;
+    return status;
+}
+
+PJ_DEF(void) pj_ssl_client_ctx_cache_destroy(pj_ssl_client_ctx_cache *cache)
+{
+    SSL_CTX_free(cache->ctx);
+    pj_mutex_destroy(cache->mutex);
+}
+
+static pj_status_t init_client_ctx(pj_ssl_sock_t *ssock)
+{
+    ossl_sock_t *ossock = (ossl_sock_t *)ssock;
+    pj_ssl_cert_t *cert = ssock->cert;
+    pj_ssl_client_ctx_cache *cache = ssock->param.client_ctx_cache;
+    char ca_file[PJ_MAXPATH];
+    SSL_CTX *hit = NULL;
+    pj_status_t status;
+
+    if (!cache || !cert || cert->CA_file.slen <= 0 ||
+        cert->CA_file.slen >= (pj_ssize_t)sizeof(ca_file) ||
+        cert->CA_path.slen || cert->cert_file.slen ||
+        cert->privkey_file.slen || cert->privkey_pass.slen ||
+        cert->CA_buf.slen || cert->cert_buf.slen || cert->privkey_buf.slen ||
+        ssock->param.ciphers_num || ssock->param.curves_num)
+    {
+        return init_ossl_ctx(ssock);
+    }
+
+    pj_memcpy(ca_file, cert->CA_file.ptr, cert->CA_file.slen);
+    ca_file[cert->CA_file.slen] = '\0';
+
+    if (pj_mutex_lock(cache->mutex) != PJ_SUCCESS)
+        return init_ossl_ctx(ssock);
+    if (cache->ctx && cache->proto == ssock->param.proto &&
+        cache->enable_renegotiation == ssock->param.enable_renegotiation &&
+        pj_ansi_strcmp(cache->ca_file, ca_file) == 0 &&
+        SSL_CTX_up_ref(cache->ctx))
+    {
+        hit = cache->ctx;
+    }
+    pj_mutex_unlock(cache->mutex);
+
+    if (hit) {
+        ossock->ossl_ctx = hit;
+        pj_ssl_cert_wipe_keys(cert);
+        PJ_LOG(4,(ssock->pool->obj_name, "Reusing shared SSL context"));
+        return PJ_SUCCESS;
+    }
+
+    status = init_ossl_ctx(ssock);
+    if (status != PJ_SUCCESS)
+        return status;
+
+    if (pj_mutex_lock(cache->mutex) == PJ_SUCCESS) {
+        if (!cache->ctx && SSL_CTX_up_ref(ossock->ossl_ctx)) {
+            pj_ansi_strxcpy(cache->ca_file, ca_file, sizeof(cache->ca_file));
+            cache->proto = ssock->param.proto;
+            cache->enable_renegotiation = ssock->param.enable_renegotiation;
+            cache->ctx = ossock->ossl_ctx;
+        }
+        pj_mutex_unlock(cache->mutex);
+    }
+
+    return PJ_SUCCESS;
+}
+
+
 /* Create and initialize new SSL context and instance */
 static pj_status_t ssl_create(pj_ssl_sock_t *ssock)
 {
@@ -1647,7 +1739,8 @@ static pj_status_t ssl_create(pj_ssl_sock_t *ssock)
         }
         ossock->ossl_ctx = server_ctx;
     } else {
-        status = init_ossl_ctx(ssock);
+        status = ssock->is_server ? init_ossl_ctx(ssock) :
+                                    init_client_ctx(ssock);
         if (status != PJ_SUCCESS)
             return status;
     }

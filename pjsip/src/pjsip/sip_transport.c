@@ -2412,6 +2412,70 @@ finish_process_fragment:
 
 
 /*
+ * pjsip_tpmgr_has_connection()
+ *
+ * Same matching as the lookup in pjsip_tpmgr_acquire_transport2(), but
+ * never creates a transport and only counts one that has received data.
+ */
+PJ_DEF(pj_bool_t) pjsip_tpmgr_has_connection(pjsip_tpmgr *mgr,
+                                             pjsip_transport_type_e type,
+                                             const pj_sockaddr_t *remote,
+                                             int addr_len,
+                                             const pjsip_tpselector *sel,
+                                             const pjsip_tx_data *tdata)
+{
+    pjsip_transport_key key;
+    pjsip_tpfactory *listener = NULL;
+    unsigned flag = pjsip_transport_get_flag_from_type(type);
+    transport *tp_entry, *tp_iter;
+    pj_bool_t found = PJ_FALSE;
+
+    PJ_ASSERT_RETURN(mgr && remote, PJ_FALSE);
+
+    if (addr_len <= 0 || addr_len > (int)sizeof(key.rem_addr))
+        return PJ_FALSE;
+
+    if (sel) {
+        if (sel->disable_connection_reuse ||
+            sel->type == PJSIP_TPSELECTOR_TRANSPORT)
+        {
+            return PJ_FALSE;
+        }
+        if (sel->type == PJSIP_TPSELECTOR_LISTENER)
+            listener = sel->u.listener;
+        if (listener && listener->type != type)
+            return PJ_FALSE;
+    }
+
+    pj_bzero(&key, sizeof(key));
+    key.type = type;
+    pj_memcpy(&key.rem_addr, remote, addr_len);
+
+    pj_lock_acquire(mgr->lock);
+    tp_entry = (transport *)pj_hash_get(mgr->table, &key,
+                                        sizeof(key.type) + addr_len, NULL);
+    tp_iter = tp_entry;
+    while (tp_iter && !found) {
+        const pjsip_transport *tp = tp_iter->tp;
+
+        found = !tp->is_shutdown && !tp->is_destroying &&
+                tp->last_recv_ts.u64 != 0 &&
+                (!listener || tp->factory == listener) &&
+                (!(flag & PJSIP_TRANSPORT_SECURE) || !tdata ||
+                 pj_stricmp(&tdata->dest_info.name,
+                            &tp->remote_name.host) == 0);
+
+        tp_iter = tp_iter->next;
+        if (tp_iter == tp_entry)
+            break;
+    }
+    pj_lock_release(mgr->lock);
+
+    return found;
+}
+
+
+/*
  * pjsip_tpmgr_acquire_transport()
  *
  * Get transport suitable to communicate to remote. Create a new one
